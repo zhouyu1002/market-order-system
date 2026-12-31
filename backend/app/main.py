@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import Base, engine, get_db
 from app.core.security import hash_password, verify_password, create_access_token, decode_access_token
-from app.models import User, UserRole, Stall, Vendor, VendorApplication
+from app.models import User, UserRole, Member, Stall, Vendor, VendorApplication
 from app.schemas import RegisterIn, LoginIn, TokenOut, VendorApplicationIn, ReviewIn
 
 Base.metadata.create_all(bind=engine)
@@ -45,6 +45,7 @@ def register(data: RegisterIn, db: Session = Depends(get_db)):
     user = User(phone=phone, password_hash=hash_password(data.password))
     db.add(user); db.flush()
     db.add(UserRole(user_id=user.id, role="member"))
+    db.add(Member(user_id=user.id, member_name=data.member_name))
     db.commit()
     return {"id": user.id, "phone": user.phone, "roles": ["member"]}
 

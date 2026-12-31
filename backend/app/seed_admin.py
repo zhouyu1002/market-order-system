@@ -16,8 +16,6 @@ from app.models import User, UserRole
 def main() -> int:
     phone = os.getenv("ADMIN_PHONE", "").strip().replace("-", "").replace(" ", "")
     password = os.getenv("ADMIN_PASSWORD", "")
-    name = os.getenv("ADMIN_NAME", "系統管理員").strip()
-
     if len(phone) < 8 or len(phone) > 20:
         print("錯誤：請設定有效的 ADMIN_PHONE（8 至 20 碼）。", file=sys.stderr)
         return 2

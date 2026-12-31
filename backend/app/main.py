@@ -1,25 +1,32 @@
 from datetime import datetime, timezone
+from datetime import timedelta
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select, text
+from sqlalchemy import case, delete, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import (
     create_access_token,
     decode_access_token,
+    access_token_expiry,
+    hash_access_token,
     hash_password,
     verify_password,
 )
-from app.models import Member, Stall, User, UserRole, Vendor, VendorApplication
+from app.models import AuthSession, LoginAttempt, Member, Stall, User, UserRole, Vendor, VendorApplication
 from app.schemas import LoginIn, RegisterIn, ReviewIn, TokenOut, VendorApplicationIn
 
 
 app = FastAPI(title=settings.app_name, version="1.2.0", docs_url="/docs")
 bearer = HTTPBearer(auto_error=False)
+LOGIN_WINDOW = timedelta(minutes=15)
+LOGIN_LOCKOUT = timedelta(minutes=15)
+MAX_FAILED_LOGINS = 5
 
 
 def normalize_phone(phone: str) -> str:
@@ -36,10 +43,59 @@ def current_user(
         user_id = decode_access_token(credentials.credentials)
     except Exception:
         raise HTTPException(status_code=401, detail="登入憑證無效或已過期")
+    session = db.get(AuthSession, hash_access_token(credentials.credentials))
+    now = datetime.now(timezone.utc)
+    if not session or session.revoked_at or session.expires_at <= now:
+        raise HTTPException(status_code=401, detail="登入憑證已撤銷或已過期")
     user = db.get(User, user_id)
     if not user or user.status != "active":
         raise HTTPException(status_code=401, detail="帳號不存在或已停用")
     return user
+
+
+def _phone_login_hash(phone: str) -> str:
+    import hmac
+    from hashlib import sha256
+
+    return hmac.new(
+        settings.secret_key.encode("utf-8"), phone.encode("utf-8"), sha256
+    ).hexdigest()
+
+
+def _check_login_lockout(db: Session, phone_hash: str, now: datetime) -> None:
+    attempt = db.get(LoginAttempt, phone_hash)
+    if attempt and attempt.locked_until and attempt.locked_until > now:
+        raise HTTPException(status_code=429, detail="登入嘗試過多，請稍後再試")
+
+
+def _record_login_failure(db: Session, phone_hash: str, now: datetime) -> None:
+    within_window = LoginAttempt.window_started_at > now - LOGIN_WINDOW
+    next_count = case(
+        (within_window, LoginAttempt.failed_count + 1),
+        else_=1,
+    )
+    statement = pg_insert(LoginAttempt).values(
+        phone_hash=phone_hash,
+        failed_count=1,
+        window_started_at=now,
+        locked_until=None,
+        updated_at=now,
+    )
+    statement = statement.on_conflict_do_update(
+        index_elements=[LoginAttempt.phone_hash],
+        set_={
+            "failed_count": next_count,
+            "window_started_at": case(
+                (within_window, LoginAttempt.window_started_at), else_=now
+            ),
+            "locked_until": case(
+                (next_count >= MAX_FAILED_LOGINS, now + LOGIN_LOCKOUT), else_=None
+            ),
+            "updated_at": now,
+        },
+    )
+    db.execute(statement)
+    db.commit()
 
 
 def require_role(role: str):
@@ -96,17 +152,43 @@ def register(data: RegisterIn, db: Session = Depends(get_db)):
 @app.post(settings.api_prefix + "/auth/login", response_model=TokenOut)
 def login(data: LoginIn, db: Session = Depends(get_db)):
     phone = normalize_phone(data.phone)
+    now = datetime.now(timezone.utc)
+    phone_hash = _phone_login_hash(phone)
+    _check_login_lockout(db, phone_hash, now)
     user = db.scalar(select(User).where(User.phone == phone))
     if (
         not user
         or user.status != "active"
         or not verify_password(data.password, user.password_hash)
     ):
+        _record_login_failure(db, phone_hash, now)
         raise HTTPException(status_code=401, detail="手機號碼或密碼錯誤")
 
-    user.last_login_at = datetime.now(timezone.utc)
+    user.last_login_at = now
+    db.execute(delete(LoginAttempt).where(LoginAttempt.phone_hash == phone_hash))
+    access_token = create_access_token(user.id)
+    db.add(
+        AuthSession(
+            token_hash=hash_access_token(access_token),
+            user_id=user.id,
+            expires_at=access_token_expiry(access_token),
+        )
+    )
     db.commit()
-    return {"access_token": create_access_token(user.id)}
+    return {"access_token": access_token}
+
+
+@app.post(settings.api_prefix + "/auth/logout", status_code=204)
+def logout(
+    credentials: HTTPAuthorizationCredentials = Depends(bearer),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    session = db.get(AuthSession, hash_access_token(credentials.credentials))
+    if session and session.user_id == user.id and session.revoked_at is None:
+        session.revoked_at = datetime.now(timezone.utc)
+        db.commit()
+    return Response(status_code=204)
 
 
 @app.get(settings.api_prefix + "/auth/me")
@@ -120,7 +202,7 @@ def me(user: User = Depends(current_user), db: Session = Depends(get_db)):
 @app.post(settings.api_prefix + "/vendor-applications", status_code=201)
 def apply_vendor(
     data: VendorApplicationIn,
-    user: User = Depends(current_user),
+    user: User = Depends(require_role("member")),
     db: Session = Depends(get_db),
 ):
     stall = db.get(Stall, data.stall_id)
@@ -150,6 +232,29 @@ def apply_vendor(
     db.commit()
     db.refresh(application)
     return {"id": application.id, "status": application.status}
+
+
+@app.get(settings.api_prefix + "/vendor-applications/me")
+def my_vendor_applications(
+    user: User = Depends(require_role("member")), db: Session = Depends(get_db)
+):
+    rows = db.scalars(
+        select(VendorApplication)
+        .where(VendorApplication.user_id == user.id)
+        .order_by(VendorApplication.created_at.desc(), VendorApplication.id.desc())
+    ).all()
+    return [
+        {
+            "id": row.id,
+            "stall_id": row.stall_id,
+            "vendor_name": row.vendor_name,
+            "status": row.status,
+            "review_note": row.review_note,
+            "created_at": row.created_at,
+            "reviewed_at": row.reviewed_at,
+        }
+        for row in rows
+    ]
 
 
 @app.get(settings.api_prefix + "/admin/vendor-applications")
@@ -245,3 +350,4 @@ def review_application(
 @app.get("/")
 def root():
     return {"service": "market-order-system", "docs": "/docs"}
+

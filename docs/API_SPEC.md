@@ -8,7 +8,8 @@ Content-Type：`application/json`
 - 會員登入識別：手機號碼 + 密碼。
 - 攤販與管理員亦使用手機號碼 + 密碼登入，角色由伺服器判定。
 - 密碼雜湊使用 Argon2id 或 bcrypt。
-- 建議使用 HttpOnly、Secure、SameSite Cookie session；若採 JWT，需具備短效 access token 與 refresh token 撤銷策略。
+- API 使用短效 JWT；資料庫只保存 SHA-256 token hash，登出會撤銷該 token。
+- 同一手機號碼 15 分鐘內連續登入失敗 5 次後，暫停登入 15 分鐘；資料庫只保存以伺服器 secret 計算的 HMAC，不保存明碼手機號碼。
 - 所有非公開 API 都需驗證身分及角色。
 
 ## 通用回應
@@ -43,11 +44,10 @@ Content-Type：`application/json`
 ## Vendor application
 | Method | Path | Role | 說明 |
 |---|---|---|---|
-| POST | `/vendor/applications` | authenticated member | 送出攤販申請 |
-| GET | `/vendor/applications/me` | applicant | 查詢自己的申請 |
+| POST | `/vendor-applications` | member | 送出攤販申請 |
+| GET | `/vendor-applications/me` | member | 查詢自己的申請與審核狀態 |
 | GET | `/admin/vendor-applications` | admin | 申請列表 |
-| POST | `/admin/vendor-applications/{id}/approve` | admin | 核准並建立 vendor profile |
-| POST | `/admin/vendor-applications/{id}/reject` | admin | 退回申請 |
+| POST | `/admin/vendor-applications/{id}/review` | admin | 核准或退回申請；退回時必須填寫原因 |
 
 ## Public catalog / vendor products
 | Method | Path | Role | 說明 |
@@ -138,3 +138,4 @@ Vendor order：
 - ready → expired（逾時政策觸發）
 
 所有狀態轉換由後端 service 驗證；不得讓 API 接受任意 status 字串直接更新。
+

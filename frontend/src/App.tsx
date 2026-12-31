@@ -56,11 +56,18 @@ export default function App() {
       .finally(() => setLoading(false));
   }, [token, refreshUser]);
 
-  const signOut = () => {
+  const signOut = async () => {
+    let serverRevoked = false;
+    try {
+      await api<void>("/api/v1/auth/logout", token, { method: "POST" });
+      serverRevoked = true;
+    } catch {
+      // Always clear the local token, even if the server is unreachable.
+    }
     sessionStorage.removeItem("market_access_token");
     setToken("");
     setUser(null);
-    setNotice("已安全登出");
+    setNotice(serverRevoked ? "已安全登出" : "本機登入資料已清除；伺服器撤銷未確認");
     setError("");
   };
 
@@ -114,9 +121,7 @@ export default function App() {
             <div className="workspace-grid">
               <section className="panel">
                 <div className="panel-heading"><span className="panel-icon"><Store size={20} /></span><div><h3>攤販服務</h3><p>申請成為合作攤販</p></div></div>
-                {roles.has("vendor") ? (
-                  <div className="status-card success-card"><Check size={18} /><span>此帳號已取得攤販資格，攤販工作台將於下一階段開放。</span></div>
-                ) : <VendorApplicationForm token={token} onNotice={setNotice} onError={setError} />}
+                <VendorApplicationPanel token={token} isVendor={roles.has("vendor")} onNotice={setNotice} onError={setError} />
               </section>
               {roles.has("admin") && (
                 <section className="panel admin-panel">
@@ -186,7 +191,37 @@ function AuthPanel({ onAuthenticated, onError }: { onAuthenticated: (token: stri
   );
 }
 
-function VendorApplicationForm({ token, onNotice, onError }: { token: string; onNotice: (message: string) => void; onError: (message: string) => void }) {
+function VendorApplicationPanel({ token, isVendor, onNotice, onError }: { token: string; isVendor: boolean; onNotice: (message: string) => void; onError: (message: string) => void }) {
+  const [items, setItems] = useState<Application[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [reloadKey, setReloadKey] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    api<Application[]>("/api/v1/vendor-applications/me", token)
+      .then(data => { if (!cancelled) setItems(data); })
+      .catch(err => { if (!cancelled) onError(err instanceof Error ? err.message : "無法讀取申請狀態"); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [token, reloadKey, onError]);
+
+  if (loading) return <p className="muted">正在讀取申請狀態…</p>;
+  const hasPending = items.some(item => item.status === "pending");
+  const hasApproved = items.some(item => item.status === "approved");
+
+  return <>
+    {isVendor && <div className="status-card success-card"><Check size={18} /><span>此帳號已取得攤販資格，攤販工作台將於下一階段開放。</span></div>}
+    {items.map(item => (
+      <article className="application-item" key={item.id}>
+        <div className="application-top"><div><strong>{item.vendor_name}</strong><small>申請編號 #{item.id} · 攤位 ID {item.stall_id}</small></div><span className={`status-pill status-${item.status}`}>{({ pending: "待審核", approved: "已核准", rejected: "已退回" } as Record<string, string>)[item.status] ?? item.status}</span></div>
+        {item.review_note && <p className="review-note">審核備註：{item.review_note}</p>}
+      </article>
+    ))}
+    {!isVendor && !hasPending && !hasApproved && <VendorApplicationForm token={token} onNotice={onNotice} onError={onError} onSubmitted={() => setReloadKey(key => key + 1)} />}
+  </>;
+}
+
+function VendorApplicationForm({ token, onNotice, onError, onSubmitted }: { token: string; onNotice: (message: string) => void; onError: (message: string) => void; onSubmitted: () => void }) {
   const [stallId, setStallId] = useState("");
   const [vendorName, setVendorName] = useState("");
   const [contactName, setContactName] = useState("");
@@ -217,6 +252,7 @@ function VendorApplicationForm({ token, onNotice, onError }: { token: string; on
         }),
       });
       onNotice("攤販申請已送出，請等待管理員審核。");
+      onSubmitted();
       setVendorName(""); setContactName(""); setContactPhone(""); setDescription("");
     } catch (err) {
       onError(err instanceof Error ? err.message : "申請送出失敗");
@@ -258,6 +294,10 @@ function AdminApplications({ token, onError, onNotice }: { token: string; onErro
   useEffect(() => { void load(); }, [load]);
 
   const review = async (item: Application, approved: boolean) => {
+    if (!approved && !notes[item.id]?.trim()) {
+      onError("退回申請時請填寫原因");
+      return;
+    }
     setBusyId(item.id);
     onError("");
     try {
@@ -291,3 +331,4 @@ function AdminApplications({ token, onError, onNotice }: { token: string; onErro
     ))}
   </div>;
 }
+

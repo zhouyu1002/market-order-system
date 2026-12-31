@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from jose import jwt
 from passlib.context import CryptContext
 from app.core.config import settings
@@ -19,3 +20,13 @@ def create_access_token(user_id: int) -> str:
 def decode_access_token(token: str) -> int:
     payload = jwt.decode(token, settings.secret_key, algorithms=[ALGORITHM])
     return int(payload["sub"])
+
+
+def access_token_expiry(token: str) -> datetime:
+    payload = jwt.decode(token, settings.secret_key, algorithms=[ALGORITHM])
+    return datetime.fromtimestamp(payload["exp"], tz=timezone.utc)
+
+
+def hash_access_token(token: str) -> str:
+    return sha256(token.encode("utf-8")).hexdigest()
+

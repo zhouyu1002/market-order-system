@@ -1,14 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { Check, ChevronDown, CircleCheck, ClipboardList, Leaf, Minus, Plus, RotateCcw, ShieldCheck, ShoppingBasket, Store, TicketCheck, Truck } from "lucide-react";
 import "./demo.css";
+import { getLineQuantity, getOrderTotal, getVendorSubtotal, proposeQuantityAdjustment, rejectVendorSuborder, respondToQuantityAdjustment, type DemoOrderRecord, type VendorOrder } from "./demoOrders";
 
 type Role = "member" | "vendor_a" | "vendor_b" | "vendor_c" | "admin";
 type Product = { id: number; vendorId: number; vendor: string; name: string; category: string; price: number; unit: string; description: string; available: boolean };
 type CartLine = { productId: number; quantity: number };
-type OrderLine = CartLine & { name: string; unit: string; price: number; vendorId: number; vendor: string };
-type QuantityAdjustment = { productId: number; previousQuantity: number; proposedQuantity: number; reason: string; status: "pending" | "accepted" | "declined"; proposedAt: string; respondedAt?: string };
-type VendorOrder = { vendorId: number; status: "pending" | "adjustment_pending" | "accepted" | "preparing" | "ready" | "completed" | "rejected"; adjustments?: QuantityAdjustment[]; rejectionReason?: string };
-type DemoOrder = { orderNo: string; token: string; createdAt: string; total: number; items: OrderLine[]; vendorOrders: VendorOrder[] };
+type DemoOrder = DemoOrderRecord;
 type DemoState = { products: Product[]; cart: CartLine[]; orders: DemoOrder[]; application: "pending" | "approved" | "rejected"; categories: string[] };
 
 const STORAGE_KEY = "market_order_demo_v1";
@@ -38,12 +36,6 @@ function readState(): DemoState {
 const roleNames: Record<Role, string> = { member: "消費者會員", vendor_a: "攤販｜阿美青菜攤", vendor_b: "攤販｜大樹水果行", vendor_c: "攤販｜田園根莖舖", admin: "市場管理員" };
 const statusNames: Record<VendorOrder["status"], string> = { pending: "待攤販確認", adjustment_pending: "待會員確認數量", accepted: "已接單", preparing: "備貨中", ready: "可取貨", completed: "已完成取貨", rejected: "本攤未成立" };
 const money = (amount: number) => `NT$ ${amount.toLocaleString("zh-TW")}`;
-const getLineQuantity = (sub: VendorOrder, line: OrderLine) => {
-  const accepted = [...(sub.adjustments ?? [])].reverse().find(item => item.productId === line.productId && item.status === "accepted");
-  return accepted?.proposedQuantity ?? line.quantity;
-};
-const getVendorSubtotal = (order: DemoOrder, sub: VendorOrder) => sub.status === "rejected" ? 0 : order.items.filter(line => line.vendorId === sub.vendorId).reduce((sum, line) => sum + line.price * getLineQuantity(sub, line), 0);
-const getOrderTotal = (order: DemoOrder) => order.vendorOrders.reduce((sum, sub) => sum + getVendorSubtotal(order, sub), 0);
 
 export default function DemoApp() {
   const [data, setData] = useState<DemoState>(readState);
@@ -82,33 +74,20 @@ export default function DemoApp() {
   };
   const myOrders = data.orders.filter(order => order.items.some(item => item.vendorId === vendorId));
   const proposeAdjustment = (orderNo: string, productId: number, proposedQuantity: number, reason: string) => {
-    const order = data.orders.find(row => row.orderNo === orderNo);
-    const sub = order?.vendorOrders.find(row => row.vendorId === vendorId);
-    const line = order?.items.find(row => row.vendorId === vendorId && row.productId === productId);
-    if (!order || !sub || !line || !Number.isFinite(proposedQuantity) || proposedQuantity < 1 || proposedQuantity >= getLineQuantity(sub, line) || !reason.trim()) return;
-    const adjustment: QuantityAdjustment = { productId, previousQuantity: getLineQuantity(sub, line), proposedQuantity, reason: reason.trim(), status: "pending", proposedAt: new Date().toLocaleString("zh-TW") };
-    update(current => ({ ...current, orders: current.orders.map(row => row.orderNo !== orderNo ? row : { ...row, vendorOrders: row.vendorOrders.map(item => item.vendorId !== vendorId ? item : { ...item, status: "adjustment_pending", adjustments: [...(item.adjustments ?? []), adjustment] }) }) }));
+    update(current => ({ ...current, orders: current.orders.map(order => order.orderNo !== orderNo ? order : proposeQuantityAdjustment(order, vendorId, productId, proposedQuantity, reason, new Date().toLocaleString("zh-TW"))) }));
     setProposalInputs(current => ({ ...current, [`${orderNo}:${productId}`]: { quantity: "", reason: "" } }));
     setNotice("數量調整已送給會員，等候會員回覆後才會更新本攤金額。");
   };
   const respondToAdjustment = (orderNo: string, vendorId: number, adjustmentIndex: number, accept: boolean) => {
     update(current => {
-      const orders = current.orders.map(order => {
-        if (order.orderNo !== orderNo) return order;
-        const vendorOrders = order.vendorOrders.map(sub => {
-          if (sub.vendorId !== vendorId) return sub;
-          const adjustments = [...(sub.adjustments ?? [])].map((item, index) => index === adjustmentIndex ? { ...item, status: accept ? "accepted" as const : "declined" as const, respondedAt: new Date().toLocaleString("zh-TW") } : item);
-          return { ...sub, adjustments, status: (accept ? "accepted" : "rejected") as VendorOrder["status"], rejectionReason: accept ? undefined : "會員不同意攤販提出的數量調整" };
-        });
-        return { ...order, vendorOrders };
-      });
+      const orders = current.orders.map(order => order.orderNo === orderNo ? respondToQuantityAdjustment(order, vendorId, adjustmentIndex, accept, new Date().toLocaleString("zh-TW")) : order);
       return { ...current, orders };
     });
     setNotice(accept ? "已同意此攤數量調整，其他攤販訂單不受影響。" : "已拒絕此攤數量調整，只有這張攤販子訂單取消。其他攤販訂單不受影響。");
   };
   const rejectVendorOrder = (orderNo: string, reason: string) => {
     if (!reason.trim()) { setNotice("請填寫拒接原因，讓會員知道本攤為何無法供貨。"); return; }
-    update(current => ({ ...current, orders: current.orders.map(order => order.orderNo !== orderNo ? order : { ...order, vendorOrders: order.vendorOrders.map(sub => sub.vendorId === vendorId ? { ...sub, status: "rejected", rejectionReason: reason.trim() } : sub) }) }));
+    update(current => ({ ...current, orders: current.orders.map(order => order.orderNo === orderNo ? rejectVendorSuborder(order, vendorId, reason) : order) }));
     setRejectReasons(current => ({ ...current, [orderNo]: "" }));
     setNotice("已退回本攤子訂單；主訂單及其他攤販子訂單保留。");
   };

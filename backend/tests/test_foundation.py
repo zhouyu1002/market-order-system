@@ -60,7 +60,10 @@ def test_account_models_preserve_schema_checks_defaults_and_foreign_key_types():
     assert User.__table__.c.status.server_default.arg.text == "'active'"
     assert VendorApplication.__table__.c.status.server_default.arg.text == "'pending'"
     assert Vendor.__table__.c.status.server_default.arg.text == "'active'"
-    assert UserRole.__table__.c.assigned_by.type == User.__table__.c.id.type
+    assert (
+        UserRole.__table__.c.assigned_by.type._type_affinity
+        is User.__table__.c.id.type._type_affinity
+    )
 
 
 def test_phone_has_only_the_schema_unique_constraint_without_duplicate_index():

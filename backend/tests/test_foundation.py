@@ -1,5 +1,8 @@
+from io import BytesIO
+
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 from sqlalchemy import text
 from sqlalchemy.orm import configure_mappers
 from sqlalchemy.sql.schema import Identity
@@ -7,7 +10,7 @@ from sqlalchemy.sql.schema import Identity
 from app.core.database import Base, SessionLocal, engine
 from app.main import normalize_phone
 from app.main import app
-from app.models import AuthSession, LoginAttempt, Member, Stall, User, UserRole, Vendor, VendorApplication
+from app.models import AuthSession, Category, LoginAttempt, Member, Product, ProductImage, Stall, User, UserRole, Vendor, VendorApplication
 from app.core.security import hash_password
 from app.schemas import ReviewIn
 
@@ -42,7 +45,7 @@ def test_user_role_uses_composite_primary_key():
 
 
 def test_identity_entities_have_autoincrementing_primary_keys():
-    for model in (User, Member, Stall, Vendor, VendorApplication):
+    for model in (User, Member, Stall, Vendor, VendorApplication, Category, Product, ProductImage):
         primary_key = next(iter(model.__table__.primary_key.columns))
         assert primary_key.name == "id"
         assert isinstance(primary_key.identity, Identity)
@@ -57,6 +60,9 @@ def test_models_match_schema_columns_for_account_and_vendor_flow():
         Stall: {"id", "stall_code", "stall_name", "location_text", "is_active", "created_at"},
         VendorApplication: {"id", "user_id", "stall_id", "vendor_name", "contact_name", "contact_phone", "description", "status", "reviewed_by", "reviewed_at", "review_note", "created_at", "updated_at"},
         Vendor: {"id", "user_id", "stall_id", "vendor_code", "vendor_name", "contact_name", "contact_phone", "description", "status", "approved_at", "created_at", "updated_at"},
+        Category: {"id", "category_name", "sort_order", "is_active", "created_at"},
+        Product: {"id", "vendor_id", "category_id", "product_name", "description", "price", "unit", "min_quantity", "quantity_step", "is_available", "sort_order", "created_at", "updated_at"},
+        ProductImage: {"id", "product_id", "image_path", "alt_text", "sort_order", "created_at"},
     }
     for model, columns in expected.items():
         assert set(model.__table__.columns.keys()) == columns
@@ -151,6 +157,15 @@ def test_login_throttles_repeated_bad_passwords_without_storing_phone(client: Te
         ).one()
     assert attempt.phone_hash != "0912345678"
     assert attempt.failed_count == 5
+
+
+def test_product_prices_and_quantities_use_fixed_precision_numeric():
+    from sqlalchemy import Numeric
+
+    assert isinstance(Product.__table__.c.price.type, Numeric)
+    assert (Product.__table__.c.price.type.precision, Product.__table__.c.price.type.scale) == (10, 2)
+    assert (Product.__table__.c.min_quantity.type.precision, Product.__table__.c.min_quantity.type.scale) == (10, 3)
+    assert (Product.__table__.c.quantity_step.type.precision, Product.__table__.c.quantity_step.type.scale) == (10, 3)
 
 
 def test_admin_review_requires_admin_role_and_member_can_read_own_application(client: TestClient):
@@ -264,4 +279,131 @@ def test_approval_adds_vendor_role_and_preserves_member_role(client: TestClient)
         headers={"Authorization": f"Bearer {token}"},
         json={"approved": True},
     ).status_code == 409
+
+
+def create_approved_vendor(client: TestClient, phone: str = "0912345678") -> str:
+    register_user(client, phone)
+    token = login_user(client, phone)
+    with SessionLocal() as db:
+        user = db.query(User).filter_by(phone=phone).one()
+        db.add(UserRole(user_id=user.id, role="admin", assigned_by=user.id))
+        db.add(Stall(stall_code=f"S-{phone[-2:]}", location_text="測試市場攤位"))
+        db.commit()
+
+    headers = {"Authorization": f"Bearer {token}"}
+    application = client.post(
+        "/api/v1/vendor-applications",
+        headers=headers,
+        json={
+            "stall_id": 1,
+            "vendor_name": "測試蔬果攤",
+            "contact_name": "測試聯絡人",
+            "contact_phone": phone,
+        },
+    )
+    assert application.status_code == 201
+    approved = client.post(
+        f"/api/v1/admin/vendor-applications/{application.json()['id']}/review",
+        headers=headers,
+        json={"approved": True},
+    )
+    assert approved.status_code == 200
+    return token
+
+
+def test_vendor_can_create_edit_and_unlist_products(client: TestClient):
+    token = create_approved_vendor(client)
+    headers = {"Authorization": f"Bearer {token}"}
+    category = client.post(
+        "/api/v1/admin/categories",
+        headers=headers,
+        json={"category_name": "葉菜類", "sort_order": 1},
+    )
+    assert category.status_code == 201
+
+    created = client.post(
+        "/api/v1/vendor/products",
+        headers=headers,
+        json={
+            "category_id": category.json()["id"],
+            "product_name": "小白菜",
+            "description": "當日新鮮蔬菜",
+            "price": "32.50",
+            "unit": "把",
+            "min_quantity": "1.000",
+            "quantity_step": "1.000",
+        },
+    )
+    assert created.status_code == 201
+    product_id = created.json()["id"]
+    public = client.get("/api/v1/products")
+    assert public.status_code == 200
+    assert public.json()[0]["price"] == "32.50"
+
+    updated = client.patch(
+        f"/api/v1/vendor/products/{product_id}",
+        headers=headers,
+        json={"price": "36.00", "description": "今天到貨"},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["price"] == "36.00"
+    assert updated.json()["description"] == "今天到貨"
+
+    hidden = client.patch(
+        f"/api/v1/vendor/products/{product_id}/availability",
+        headers=headers,
+        json={"is_available": False},
+    )
+    assert hidden.status_code == 200
+    assert hidden.json()["is_available"] is False
+    assert client.get(f"/api/v1/products/{product_id}").status_code == 404
+    assert client.get("/api/v1/vendor/products", headers=headers).json()[0]["is_available"] is False
+
+
+def test_vendor_product_and_image_routes_enforce_ownership(client: TestClient):
+    first_token = create_approved_vendor(client, "0912345678")
+    second_token = create_approved_vendor(client, "0922222222")
+    first_headers = {"Authorization": f"Bearer {first_token}"}
+    second_headers = {"Authorization": f"Bearer {second_token}"}
+    product = client.post(
+        "/api/v1/vendor/products",
+        headers=first_headers,
+        json={"product_name": "橘子", "price": "50.00", "unit": "斤"},
+    ).json()
+
+    denied_update = client.patch(
+        f"/api/v1/vendor/products/{product['id']}",
+        headers=second_headers,
+        json={"price": "1.00"},
+    )
+    assert denied_update.status_code == 404
+
+    image_bytes = BytesIO()
+    Image.new("RGB", (2, 2), color="green").save(image_bytes, format="PNG")
+    upload = client.post(
+        f"/api/v1/vendor/products/{product['id']}/images",
+        headers=first_headers,
+        data={"alt_text": "新鮮橘子", "sort_order": "0"},
+        files={"file": ("orange.png", image_bytes.getvalue(), "image/png")},
+    )
+    assert upload.status_code == 201
+    image = upload.json()
+    from app.main import image_storage_dir
+
+    stored_file = image_storage_dir / "products" / image["image_path"].split("/")[-1]
+    assert stored_file.is_file()
+    assert client.get(image["image_path"]).status_code == 200
+    assert client.get("/api/v1/products").json()[0]["images"][0]["image_path"] == image["image_path"]
+
+    denied_delete = client.delete(
+        f"/api/v1/vendor/products/{product['id']}/images/{image['id']}",
+        headers=second_headers,
+    )
+    assert denied_delete.status_code == 404
+    removed = client.delete(
+        f"/api/v1/vendor/products/{product['id']}/images/{image['id']}",
+        headers=first_headers,
+    )
+    assert removed.status_code == 204
+    assert not stored_file.exists()
 

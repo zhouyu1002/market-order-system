@@ -9,3 +9,6 @@ passlib[argon2]
 python-jose[cryptography]
 pytest
 httpx
+python-multipart
+Pillow>=10,<13
+

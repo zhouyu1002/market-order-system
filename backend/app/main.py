@@ -1,11 +1,18 @@
+from io import BytesIO
 from datetime import datetime, timezone
 from datetime import timedelta
+from decimal import Decimal
+from pathlib import Path
+from uuid import uuid4
 
-from fastapi import Depends, FastAPI, HTTPException, Response
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Response, UploadFile
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import case, delete, select, text
+from fastapi.staticfiles import StaticFiles
+from PIL import Image, UnidentifiedImageError
+from sqlalchemy import case, delete, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm import selectinload
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.core.config import settings
@@ -18,8 +25,19 @@ from app.core.security import (
     hash_password,
     verify_password,
 )
-from app.models import AuthSession, LoginAttempt, Member, Stall, User, UserRole, Vendor, VendorApplication
-from app.schemas import LoginIn, RegisterIn, ReviewIn, TokenOut, VendorApplicationIn
+from app.models import AuthSession, Category, LoginAttempt, Member, Product, ProductImage, Stall, User, UserRole, Vendor, VendorApplication
+from app.schemas import (
+    CategoryCreateIn,
+    CategoryUpdateIn,
+    LoginIn,
+    ProductAvailabilityIn,
+    ProductCreateIn,
+    ProductUpdateIn,
+    RegisterIn,
+    ReviewIn,
+    TokenOut,
+    VendorApplicationIn,
+)
 
 
 app = FastAPI(title=settings.app_name, version="1.2.0", docs_url="/docs")
@@ -27,6 +45,11 @@ bearer = HTTPBearer(auto_error=False)
 LOGIN_WINDOW = timedelta(minutes=15)
 LOGIN_LOCKOUT = timedelta(minutes=15)
 MAX_FAILED_LOGINS = 5
+MAX_PRODUCT_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_PRODUCT_IMAGES = 8
+image_storage_dir = Path(settings.image_storage_dir).resolve()
+(image_storage_dir / "products").mkdir(parents=True, exist_ok=True)
+app.mount("/media", StaticFiles(directory=str(image_storage_dir)), name="media")
 
 
 def normalize_phone(phone: str) -> str:
@@ -112,6 +135,58 @@ def require_role(role: str):
     return checker
 
 
+def current_vendor(
+    user: User = Depends(current_user), db: Session = Depends(get_db)
+) -> Vendor:
+    vendor = db.scalar(select(Vendor).where(Vendor.user_id == user.id))
+    if not vendor or vendor.status != "active":
+        raise HTTPException(status_code=403, detail="此帳號沒有可使用的攤販資料")
+    return vendor
+
+
+def category_payload(category: Category) -> dict:
+    return {
+        "id": category.id,
+        "category_name": category.category_name,
+        "sort_order": category.sort_order,
+        "is_active": category.is_active,
+    }
+
+
+def product_payload(product: Product, vendor_name: str | None = None) -> dict:
+    return {
+        "id": product.id,
+        "vendor_id": product.vendor_id,
+        "vendor_name": vendor_name,
+        "category_id": product.category_id,
+        "product_name": product.product_name,
+        "description": product.description,
+        "price": str(product.price),
+        "unit": product.unit,
+        "min_quantity": str(product.min_quantity),
+        "quantity_step": str(product.quantity_step),
+        "is_available": product.is_available,
+        "sort_order": product.sort_order,
+        "images": [
+            {
+                "id": image.id,
+                "image_path": image.image_path,
+                "alt_text": image.alt_text,
+                "sort_order": image.sort_order,
+            }
+            for image in product.images
+        ],
+    }
+
+
+def validate_active_category(db: Session, category_id: int | None) -> None:
+    if category_id is None:
+        return
+    category = db.get(Category, category_id)
+    if not category or not category.is_active:
+        raise HTTPException(status_code=422, detail="商品分類不存在或已停用")
+
+
 @app.get(settings.api_prefix + "/stalls")
 def list_active_stalls(db: Session = Depends(get_db)):
     rows = db.scalars(
@@ -121,6 +196,291 @@ def list_active_stalls(db: Session = Depends(get_db)):
         {"id": row.id, "stall_code": row.stall_code, "stall_name": row.stall_name, "location_text": row.location_text}
         for row in rows
     ]
+
+
+@app.get(settings.api_prefix + "/categories")
+def list_active_categories(db: Session = Depends(get_db)):
+    rows = db.scalars(
+        select(Category)
+        .where(Category.is_active.is_(True))
+        .order_by(Category.sort_order, Category.category_name)
+    ).all()
+    return [category_payload(row) for row in rows]
+
+
+@app.get(settings.api_prefix + "/admin/categories")
+def list_categories(
+    admin: User = Depends(require_role("admin")), db: Session = Depends(get_db)
+):
+    rows = db.scalars(
+        select(Category).order_by(Category.sort_order, Category.category_name)
+    ).all()
+    return [category_payload(row) for row in rows]
+
+
+@app.post(settings.api_prefix + "/admin/categories", status_code=201)
+def create_category(
+    data: CategoryCreateIn,
+    admin: User = Depends(require_role("admin")),
+    db: Session = Depends(get_db),
+):
+    category = Category(**data.model_dump())
+    db.add(category)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="此商品分類名稱已存在")
+    db.refresh(category)
+    return category_payload(category)
+
+
+@app.patch(settings.api_prefix + "/admin/categories/{category_id}")
+def update_category(
+    category_id: int,
+    data: CategoryUpdateIn,
+    admin: User = Depends(require_role("admin")),
+    db: Session = Depends(get_db),
+):
+    category = db.scalar(
+        select(Category).where(Category.id == category_id).with_for_update()
+    )
+    if not category:
+        raise HTTPException(status_code=404, detail="找不到商品分類")
+    changes = data.model_dump(exclude_unset=True)
+    if any(value is None for value in changes.values()):
+        raise HTTPException(status_code=422, detail="分類欄位不可設為空值")
+    for key, value in changes.items():
+        setattr(category, key, value)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="此商品分類名稱已存在")
+    db.refresh(category)
+    return category_payload(category)
+
+
+@app.get(settings.api_prefix + "/products")
+def list_public_products(
+    category_id: int | None = None,
+    vendor_id: int | None = None,
+    q: str | None = Query(default=None, max_length=100),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=100),
+    db: Session = Depends(get_db),
+):
+    query = (
+        select(Product, Vendor.vendor_name)
+        .join(Vendor, Vendor.id == Product.vendor_id)
+        .outerjoin(Category, Category.id == Product.category_id)
+        .options(selectinload(Product.images))
+        .where(Product.is_available.is_(True), Vendor.status == "active")
+        .where(or_(Product.category_id.is_(None), Category.is_active.is_(True)))
+    )
+    if category_id is not None:
+        query = query.where(Product.category_id == category_id)
+    if vendor_id is not None:
+        query = query.where(Product.vendor_id == vendor_id)
+    if q and q.strip():
+        query = query.where(Product.product_name.ilike(f"%{q.strip()}%"))
+    rows = db.execute(
+        query.order_by(Product.sort_order, Product.product_name)
+        .offset(offset)
+        .limit(limit)
+    ).all()
+    return [product_payload(product, vendor_name) for product, vendor_name in rows]
+
+
+@app.get(settings.api_prefix + "/products/{product_id}")
+def get_public_product(product_id: int, db: Session = Depends(get_db)):
+    row = db.execute(
+        select(Product, Vendor.vendor_name)
+        .join(Vendor, Vendor.id == Product.vendor_id)
+        .outerjoin(Category, Category.id == Product.category_id)
+        .options(selectinload(Product.images))
+        .where(
+            Product.id == product_id,
+            Product.is_available.is_(True),
+            Vendor.status == "active",
+            or_(Product.category_id.is_(None), Category.is_active.is_(True)),
+        )
+    ).one_or_none()
+    if not row:
+        raise HTTPException(status_code=404, detail="找不到上架商品")
+    product, vendor_name = row
+    return product_payload(product, vendor_name)
+
+
+@app.get(settings.api_prefix + "/vendor/products")
+def list_vendor_products(
+    vendor: Vendor = Depends(current_vendor), db: Session = Depends(get_db)
+):
+    rows = db.scalars(
+        select(Product)
+        .where(Product.vendor_id == vendor.id)
+        .options(selectinload(Product.images))
+        .order_by(Product.sort_order, Product.product_name)
+    ).all()
+    return [product_payload(row, vendor.vendor_name) for row in rows]
+
+
+@app.post(settings.api_prefix + "/vendor/products", status_code=201)
+def create_product(
+    data: ProductCreateIn,
+    vendor: Vendor = Depends(current_vendor),
+    db: Session = Depends(get_db),
+):
+    validate_active_category(db, data.category_id)
+    product = Product(vendor_id=vendor.id, **data.model_dump())
+    db.add(product)
+    db.commit()
+    db.refresh(product)
+    return product_payload(product, vendor.vendor_name)
+
+
+@app.patch(settings.api_prefix + "/vendor/products/{product_id}")
+def update_product(
+    product_id: int,
+    data: ProductUpdateIn,
+    vendor: Vendor = Depends(current_vendor),
+    db: Session = Depends(get_db),
+):
+    product = db.scalar(
+        select(Product)
+        .where(Product.id == product_id, Product.vendor_id == vendor.id)
+        .options(selectinload(Product.images))
+        .with_for_update()
+    )
+    if not product:
+        raise HTTPException(status_code=404, detail="找不到自家商品")
+    changes = data.model_dump(exclude_unset=True)
+    nullable_fields = {"category_id", "description"}
+    if any(value is None and key not in nullable_fields for key, value in changes.items()):
+        raise HTTPException(status_code=422, detail="商品必填欄位不可設為空值")
+    if "category_id" in changes:
+        validate_active_category(db, changes["category_id"])
+    for key, value in changes.items():
+        setattr(product, key, value)
+    db.commit()
+    db.refresh(product)
+    return product_payload(product, vendor.vendor_name)
+
+
+@app.patch(settings.api_prefix + "/vendor/products/{product_id}/availability")
+def set_product_availability(
+    product_id: int,
+    data: ProductAvailabilityIn,
+    vendor: Vendor = Depends(current_vendor),
+    db: Session = Depends(get_db),
+):
+    product = db.scalar(
+        select(Product)
+        .where(Product.id == product_id, Product.vendor_id == vendor.id)
+        .with_for_update()
+    )
+    if not product:
+        raise HTTPException(status_code=404, detail="找不到自家商品")
+    product.is_available = data.is_available
+    db.commit()
+    return {"id": product.id, "is_available": product.is_available}
+
+
+@app.post(settings.api_prefix + "/vendor/products/{product_id}/images", status_code=201)
+async def upload_product_image(
+    product_id: int,
+    file: UploadFile = File(...),
+    alt_text: str | None = Form(default=None, max_length=200),
+    sort_order: int = Form(default=0, ge=0, le=10000),
+    vendor: Vendor = Depends(current_vendor),
+    db: Session = Depends(get_db),
+):
+    product = db.scalar(
+        select(Product)
+        .where(Product.id == product_id, Product.vendor_id == vendor.id)
+        .options(selectinload(Product.images))
+        .with_for_update()
+    )
+    if not product:
+        raise HTTPException(status_code=404, detail="找不到自家商品")
+    if len(product.images) >= MAX_PRODUCT_IMAGES:
+        raise HTTPException(status_code=409, detail=f"每項商品最多上傳 {MAX_PRODUCT_IMAGES} 張圖片")
+
+    raw = await file.read(MAX_PRODUCT_IMAGE_BYTES + 1)
+    if len(raw) > MAX_PRODUCT_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="圖片大小不可超過 5 MB")
+    try:
+        with Image.open(BytesIO(raw)) as uploaded:
+            image_format = uploaded.format
+            if image_format not in {"JPEG", "PNG", "WEBP"}:
+                raise HTTPException(status_code=415, detail="圖片僅支援 JPEG、PNG 或 WebP")
+            if uploaded.width * uploaded.height > 20_000_000:
+                raise HTTPException(status_code=413, detail="圖片尺寸過大")
+            uploaded.load()
+            normalized = uploaded.copy()
+    except HTTPException:
+        raise
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
+        raise HTTPException(status_code=415, detail="無法辨識此圖片檔案")
+
+    extension = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}[image_format]
+    filename = f"{uuid4().hex}.{extension}"
+    target = image_storage_dir / "products" / filename
+    output = BytesIO()
+    if image_format == "JPEG":
+        if normalized.mode not in {"RGB", "L"}:
+            normalized = normalized.convert("RGB")
+        normalized.save(output, format=image_format, quality=90, optimize=True)
+    else:
+        normalized.save(output, format=image_format, optimize=True)
+    target.write_bytes(output.getvalue())
+
+    image = ProductImage(
+        product_id=product.id,
+        image_path=f"/media/products/{filename}",
+        alt_text=alt_text.strip() if alt_text and alt_text.strip() else None,
+        sort_order=sort_order,
+    )
+    db.add(image)
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        target.unlink(missing_ok=True)
+        raise
+    db.refresh(image)
+    return {
+        "id": image.id,
+        "image_path": image.image_path,
+        "alt_text": image.alt_text,
+        "sort_order": image.sort_order,
+    }
+
+
+@app.delete(settings.api_prefix + "/vendor/products/{product_id}/images/{image_id}", status_code=204)
+def delete_product_image(
+    product_id: int,
+    image_id: int,
+    vendor: Vendor = Depends(current_vendor),
+    db: Session = Depends(get_db),
+):
+    image = db.scalar(
+        select(ProductImage)
+        .join(Product, Product.id == ProductImage.product_id)
+        .where(
+            ProductImage.id == image_id,
+            Product.id == product_id,
+            Product.vendor_id == vendor.id,
+        )
+        .with_for_update()
+    )
+    if not image:
+        raise HTTPException(status_code=404, detail="找不到自家商品圖片")
+    stored_file = image_storage_dir / "products" / Path(image.image_path).name
+    db.delete(image)
+    db.commit()
+    stored_file.unlink(missing_ok=True)
+    return Response(status_code=204)
 
 
 @app.get("/health")

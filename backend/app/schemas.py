@@ -1,4 +1,5 @@
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from decimal import Decimal
 
 class RegisterIn(BaseModel):
     phone: str = Field(min_length=8, max_length=20)
@@ -35,4 +36,43 @@ class ReviewIn(BaseModel):
         if not self.approved and not (self.note and self.note.strip()):
             raise ValueError("退回申請時必須填寫原因")
         return self
+
+
+class CategoryCreateIn(BaseModel):
+    category_name: str = Field(min_length=1, max_length=80, strip_whitespace=True)
+    sort_order: int = Field(default=0, ge=0, le=10000)
+    is_active: bool = True
+
+
+class CategoryUpdateIn(BaseModel):
+    category_name: str | None = Field(default=None, min_length=1, max_length=80, strip_whitespace=True)
+    sort_order: int | None = Field(default=None, ge=0, le=10000)
+    is_active: bool | None = None
+
+
+class ProductCreateIn(BaseModel):
+    category_id: int | None = None
+    product_name: str = Field(min_length=1, max_length=150, strip_whitespace=True)
+    description: str | None = Field(default=None, max_length=4000)
+    price: Decimal = Field(ge=0, max_digits=10, decimal_places=2)
+    unit: str = Field(min_length=1, max_length=20, strip_whitespace=True)
+    min_quantity: Decimal = Field(default=Decimal("1"), gt=0, max_digits=10, decimal_places=3)
+    quantity_step: Decimal = Field(default=Decimal("1"), gt=0, max_digits=10, decimal_places=3)
+    is_available: bool = True
+    sort_order: int = Field(default=0, ge=0, le=10000)
+
+
+class ProductUpdateIn(BaseModel):
+    category_id: int | None = None
+    product_name: str | None = Field(default=None, min_length=1, max_length=150, strip_whitespace=True)
+    description: str | None = Field(default=None, max_length=4000)
+    price: Decimal | None = Field(default=None, ge=0, max_digits=10, decimal_places=2)
+    unit: str | None = Field(default=None, min_length=1, max_length=20, strip_whitespace=True)
+    min_quantity: Decimal | None = Field(default=None, gt=0, max_digits=10, decimal_places=3)
+    quantity_step: Decimal | None = Field(default=None, gt=0, max_digits=10, decimal_places=3)
+    sort_order: int | None = Field(default=None, ge=0, le=10000)
+
+
+class ProductAvailabilityIn(BaseModel):
+    is_available: bool
 

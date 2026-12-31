@@ -61,6 +61,13 @@ Content-Type：`application/json`
 | PATCH | `/vendor/products/{id}` | vendor | 修改自家商品 |
 | PATCH | `/vendor/products/{id}/availability` | vendor | 上下架 |
 | DELETE | `/vendor/products/{id}` | vendor | 停用/軟刪除，不刪除歷史訂單 |
+| GET | `/admin/categories` | admin | 管理全部分類 |
+| POST | `/admin/categories` | admin | 新增商品分類 |
+| PATCH | `/admin/categories/{id}` | admin | 修改分類名稱、排序或上下架 |
+| POST | `/vendor/products/{id}/images` | owning vendor | 上傳商品圖片（JPEG、PNG、WebP，最多 5 MB） |
+| DELETE | `/vendor/products/{id}/images/{image_id}` | owning vendor | 刪除自家商品圖片 |
+
+商品金額與數量使用 NUMERIC/Decimal；API 以十進位字串回傳，例如 `"price":"32.50"`。圖片檔存於市場伺服器的本機 media volume，資料庫只保存 `/media/...` 路徑。攤販只能操作自己的商品及圖片；攤販身分一律由登入帳號查得，不接受前端傳入 `vendor_id` 作授權依據。
 
 ## Cart
 | Method | Path | Role | 說明 |

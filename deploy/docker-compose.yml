@@ -27,6 +27,9 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-market_app}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-market_order_system}
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
       ACCESS_TOKEN_MINUTES: ${ACCESS_TOKEN_MINUTES:-480}
+      IMAGE_STORAGE_DIR: /data/media
+    volumes:
+      - market_media:/data/media
     ports:
       - "8000:8000"
     depends_on:
@@ -35,4 +38,5 @@ services:
 
 volumes:
   market_pgdata:
+  market_media:
 

@@ -88,10 +88,10 @@ CREATE TABLE products (
     category_id     BIGINT REFERENCES categories(id),
     product_name    VARCHAR(150) NOT NULL,
     description     TEXT,
-    price           NUMERIC(10,2) NOT NULL CHECK (price >= 0),
+    price           NUMERIC(10,2) NOT NULL CONSTRAINT ck_products_price_nonnegative CHECK (price >= 0),
     unit            VARCHAR(20) NOT NULL,
-    min_quantity    NUMERIC(10,3) NOT NULL DEFAULT 1 CHECK (min_quantity > 0),
-    quantity_step   NUMERIC(10,3) NOT NULL DEFAULT 1 CHECK (quantity_step > 0),
+    min_quantity    NUMERIC(10,3) NOT NULL DEFAULT 1 CONSTRAINT ck_products_min_quantity_positive CHECK (min_quantity > 0),
+    quantity_step   NUMERIC(10,3) NOT NULL DEFAULT 1 CONSTRAINT ck_products_quantity_step_positive CHECK (quantity_step > 0),
     is_available    BOOLEAN NOT NULL DEFAULT TRUE,
     sort_order      INTEGER NOT NULL DEFAULT 0,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -212,6 +212,26 @@ CREATE TABLE audit_logs (
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Store only a hash of each bearer token so logout can revoke it server-side.
+CREATE TABLE auth_sessions (
+    token_hash      CHAR(64) PRIMARY KEY,
+    user_id         BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at      TIMESTAMPTZ NOT NULL,
+    revoked_at      TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Phone numbers are hashed before storage. Failed passwords are never recorded.
+CREATE TABLE auth_login_attempts (
+    phone_hash          CHAR(64) PRIMARY KEY,
+    failed_count        INTEGER NOT NULL CHECK (failed_count > 0),
+    window_started_at   TIMESTAMPTZ NOT NULL,
+    locked_until        TIMESTAMPTZ,
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_auth_sessions_user ON auth_sessions(user_id);
+
 CREATE INDEX idx_products_vendor_available ON products(vendor_id, is_available);
 CREATE INDEX idx_products_category ON products(category_id);
 CREATE INDEX idx_vendor_orders_vendor_status ON vendor_orders(vendor_id, status, created_at DESC);
@@ -221,3 +241,4 @@ CREATE INDEX idx_order_logs_vendor_order ON order_logs(vendor_order_id, created_
 CREATE INDEX idx_audit_logs_created ON audit_logs(created_at DESC);
 
 COMMIT;
+

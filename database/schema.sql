@@ -221,7 +221,7 @@ CREATE TABLE auth_sessions (
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Phone numbers are hashed before storage; failed passwords are never recorded.
+-- Phone numbers are hashed before storage. Failed passwords are never recorded.
 CREATE TABLE auth_login_attempts (
     phone_hash          CHAR(64) PRIMARY KEY,
     failed_count        INTEGER NOT NULL CHECK (failed_count > 0),

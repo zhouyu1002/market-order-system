@@ -56,6 +56,17 @@ def require_role(role: str):
     return checker
 
 
+@app.get(settings.api_prefix + "/stalls")
+def list_active_stalls(db: Session = Depends(get_db)):
+    rows = db.scalars(
+        select(Stall).where(Stall.is_active.is_(True)).order_by(Stall.stall_code)
+    ).all()
+    return [
+        {"id": row.id, "stall_code": row.stall_code, "stall_name": row.stall_name, "location_text": row.location_text}
+        for row in rows
+    ]
+
+
 @app.get("/health")
 def health(db: Session = Depends(get_db)):
     db.execute(text("SELECT 1"))

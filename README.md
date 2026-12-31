@@ -47,6 +47,7 @@ market-order-system/
 - 管理員商品分類管理；攤販商品新增、編輯、上下架及圖片上傳／刪除。
 - 公開商品與分類瀏覽，只回傳上架商品；商品圖片存放於本機 Docker volume。
 - 管理員初始角色建立指令（密碼由環境變數提供）。
+- GitHub Pages 互動演示（會員跨攤購物、拆單、攤販取貨驗證及管理員畫面）；演示資料只存在瀏覽器 localStorage，不連接正式 API。
 - 帳號及攤販流程 ORM 欄位、約束與預設值已對齊 PostgreSQL schema；API 匯入時不執行 `create_all`，Compose 啟動時先套用 Alembic migration。
 - 基礎模型、角色隔離、登入限速、token 撤銷及攤販核准流程測試。
 
@@ -69,6 +70,10 @@ docker compose --env-file .env -f deploy/docker-compose.yml run --rm \
 
 API 文件：`http://伺服器位址:8000/docs`
 健康檢查：`http://伺服器位址:8000/health`
+
+## GitHub Pages 互動演示
+
+推送至 `main` 或 `feature/m1-backend-foundation` 後，GitHub Actions 會建置互動演示並部署至 GitHub Pages。Repository Pages 發佈來源需設定為 **GitHub Actions**。部署網址為 `https://zhouyu1002.github.io/market-order-system/`。演示內容使用瀏覽器本機資料，只供畫面和流程展示，不是多人共用資料庫，也不會真的建立訂單或收款。
 
 > 初始 schema 由 Alembic 套用 `database/schema.sql` 建立。既有完整 schema 會在首次 migration 時標記為 baseline；部分建立的 schema 會讓 API 啟動失敗，避免自動覆蓋資料。後續正式資料庫結構變更必須透過 Alembic migration。
 

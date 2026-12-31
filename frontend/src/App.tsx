@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowRight, Check, ClipboardList, Eye, EyeOff, ImagePlus, Leaf, LogOut, Pencil, Plus, ShieldCheck, Store, Trash2, UserRound, X } from "lucide-react";
+import DemoApp from "./DemoApp";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "";
+const DEMO_MODE = import.meta.env.VITE_DEMO_MODE === "true";
 type User = { id: number; phone: string; roles: string[] };
 type StallOption = { id: number; stall_code: string; stall_name: string | null; location_text: string };
 type Application = {
@@ -45,6 +47,8 @@ async function api<T>(path: string, token?: string, init: RequestInit = {}): Pro
 }
 
 export default function App() {
+  if (DEMO_MODE) return <DemoApp />;
+
   const [token, setToken] = useState(() => sessionStorage.getItem("market_access_token") ?? "");
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(Boolean(token));

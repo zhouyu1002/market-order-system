@@ -3,6 +3,7 @@ import { ArrowRight, Check, ClipboardList, Leaf, LogOut, ShieldCheck, Store, Use
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "";
 type User = { id: number; phone: string; roles: string[] };
+type StallOption = { id: number; stall_code: string; stall_name: string | null; location_text: string };
 type Application = {
   id: number;
   user_id: number;
@@ -191,7 +192,14 @@ function VendorApplicationForm({ token, onNotice, onError }: { token: string; on
   const [contactName, setContactName] = useState("");
   const [contactPhone, setContactPhone] = useState("");
   const [description, setDescription] = useState("");
+  const [stalls, setStalls] = useState<StallOption[]>([]);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api<StallOption[]>("/api/v1/stalls", token)
+      .then(setStalls)
+      .catch(err => onError(err instanceof Error ? err.message : "無法讀取攤位資料"));
+  }, [token, onError]);
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -219,7 +227,7 @@ function VendorApplicationForm({ token, onNotice, onError }: { token: string; on
 
   return (
     <form className="form-stack compact-form" onSubmit={submit}>
-      <label>攤位編號（由市場管理單位提供）<input required type="number" min="1" value={stallId} onChange={e => setStallId(e.target.value)} placeholder="請輸入系統攤位 ID" /></label>
+      <label>申請攤位<select required value={stallId} onChange={e => setStallId(e.target.value)}><option value="">請選擇營業攤位</option>{stalls.map(stall => <option key={stall.id} value={stall.id}>{stall.stall_code} · {stall.stall_name || "未命名攤位"}（{stall.location_text}）</option>)}</select>{stalls.length === 0 && <small className="field-hint">目前沒有可申請的攤位，請洽市場管理單位。</small>}</label>
       <label>攤商名稱<input required maxLength={100} value={vendorName} onChange={e => setVendorName(e.target.value)} placeholder="例如：○○蔬果行" /></label>
       <div className="form-two"><label>聯絡人<input required maxLength={50} value={contactName} onChange={e => setContactName(e.target.value)} placeholder="聯絡人姓名" /></label><label>聯絡電話<input required minLength={8} maxLength={20} value={contactPhone} onChange={e => setContactPhone(e.target.value)} placeholder="手機或市話" /></label></div>
       <label>營業項目／備註<textarea rows={3} maxLength={1000} value={description} onChange={e => setDescription(e.target.value)} placeholder="簡單介紹販售品項（選填）" /></label>

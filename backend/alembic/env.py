@@ -5,7 +5,9 @@ import sys
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+project_root = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(project_root / "backend"))
+sys.path.insert(0, str(project_root))
 
 from app.core.config import settings
 from app.core.database import Base

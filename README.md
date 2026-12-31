@@ -1,6 +1,6 @@
 # market-order-system
 
-市場蔬果智慧預購暨分攤取貨系統（V1.0 開發起始專案）
+市場蔬果智慧預購暨分攤取貨系統（V1.0）
 
 ## 已確認決策
 - 消費者以手機號碼 + 密碼登入。
@@ -9,12 +9,13 @@
 - 庫存不做即時扣除；攤販接單時人工確認供貨。
 - 消費者可跨攤販購物，各攤販分別接單、備貨、收款及交貨。
 - 消費者取得一個總 QR Code；各攤販掃描後，只能確認自己的子訂單。
+- 正式部署目標：市場內部 Ubuntu Server 24.04 LTS，導覽機、攤販平板及管理員電腦透過內部 Wi-Fi／LAN 連線。
 
 ## 技術基線
-- Frontend：React + TypeScript（建議 Vite）
+- Frontend：React + TypeScript（Vite）
 - Backend：Python + FastAPI
-- Database：PostgreSQL
-- Realtime：WebSocket
+- Database：PostgreSQL 16
+- Realtime：WebSocket（後續階段）
 - Deployment：Docker Compose + Nginx
 - API prefix：`/api/v1`
 
@@ -23,36 +24,50 @@
 market-order-system/
 ├── backend/
 │   ├── app/
-│   │   ├── api/v1/
 │   │   ├── core/
-│   │   ├── models/
-│   │   ├── schemas/
-│   │   ├── services/
-│   │   └── main.py
+│   │   ├── main.py
+│   │   └── seed_admin.py
 │   └── tests/
 ├── frontend/
-│   ├── kiosk/
-│   ├── vendor/
-│   └── admin/
 ├── database/
-│   ├── schema.sql
-│   └── migrations/
+│   └── schema.sql
 ├── docs/
-│   ├── API_SPEC.md
-│   ├── DATA_MODEL.md
-│   └── PHASE_1_TASKS.md
 ├── deploy/
-│   ├── nginx/
 │   └── docker-compose.yml
 ├── .env.example
 └── README.md
 ```
 
-## 本地啟動（資料庫先行）
-1. 複製 `.env.example` 為 `.env` 並調整密碼。
-2. 執行 `docker compose -f deploy/docker-compose.yml up -d db`。
-3. 將 `database/schema.sql` 套用至資料庫。
-4. 後端與前端尚未實作，依 `docs/PHASE_1_TASKS.md` 逐項開發。
+## 目前已完成的後端基礎
+- FastAPI 啟動入口及資料庫健康檢查。
+- 手機號碼註冊、登入、JWT 身分驗證及目前使用者查詢。
+- 會員資料及多角色關聯（同一帳號可同時具有 member/vendor/admin）。
+- 攤販申請、管理員申請列表、核准及退回。
+- 管理員初始角色建立指令（密碼由環境變數提供）。
+- ORM 欄位已對齊目前的 PostgreSQL schema；API 匯入時不再自動執行 `create_all`，避免未經遷移就改動正式資料庫結構。
+- 基礎模型與手機號碼正規化測試。
+
+## 開發環境啟動
+
+以下步驟適用於全新資料庫 volume。請先複製 `.env.example` 為根目錄 `.env`，並將資料庫密碼及 JWT secret 換成長且隨機的值。
+
+```bash
+docker compose --env-file .env -f deploy/docker-compose.yml up -d --build
+```
+
+確認 API 與資料庫正常後，建立第一位管理員（請替換成實際手機號碼及強密碼）：
+
+```bash
+docker compose --env-file .env -f deploy/docker-compose.yml run --rm \
+  -e ADMIN_PHONE=0912345678 \
+  -e ADMIN_PASSWORD='請換成至少12字元的強密碼' \
+  api python -m app.seed_admin
+```
+
+API 文件：`http://伺服器位址:8000/docs`
+健康檢查：`http://伺服器位址:8000/health`
+
+> `database/schema.sql` 由 PostgreSQL 官方映像檔在首次初始化空白資料 volume 時自動套用。既有 volume 不會因為更新 SQL 檔而自動變更；正式資料庫結構變更必須透過 migration，不能刪除 volume 來更新。
 
 ## 重要業務規則
 1. `orders` 是會員一次送出的主訂單；`vendor_orders` 是各攤販獨立子訂單。
@@ -60,7 +75,7 @@ market-order-system/
 3. 一筆主訂單的拆單與明細寫入必須在同一個 DB transaction。
 4. 攤販只能讀寫自己的 `vendor_orders`、商品及其明細。
 5. 總 QR Code 是主訂單取貨憑證。掃描時後端依登入攤販身分定位其子訂單，不能讓 QR payload 指定任意 vendor/order。
-6. QR payload 不放姓名、手機或金額；使用高熵隨機 token，資料庫只存 token hash，並設有效期限/撤銷機制。
+6. QR payload 不放姓名、手機或金額；使用高熵隨機 token，資料庫只存 token hash，並設有效期限／撤銷機制。
 7. 收款與交貨分開記錄。只有攤販確認已收款且已交貨，才可完成子訂單。
 8. 商品採人工確認供貨；下單不代表攤販已接受，也不保證有貨。
 9. 導覽機閒置登出及會員資料保護列為前台必要需求。

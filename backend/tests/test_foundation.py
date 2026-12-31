@@ -1,4 +1,5 @@
 from sqlalchemy.orm import configure_mappers
+from sqlalchemy.sql.schema import Identity
 
 from app.core.database import Base
 from app.main import normalize_phone
@@ -21,7 +22,8 @@ def test_identity_entities_have_autoincrementing_primary_keys():
     for model in (User, Member, Stall, Vendor, VendorApplication):
         primary_key = next(iter(model.__table__.primary_key.columns))
         assert primary_key.name == "id"
-        assert primary_key.autoincrement is True
+        assert isinstance(primary_key.identity, Identity)
+        assert primary_key.identity.always is True
 
 
 def test_models_match_schema_columns_for_account_and_vendor_flow():
@@ -43,3 +45,25 @@ def test_phone_normalization_removes_common_separators():
 
 def test_models_are_registered_without_creating_tables_at_import():
     assert Base.metadata.tables
+
+
+def test_account_models_preserve_schema_checks_defaults_and_foreign_key_types():
+    expected_checks = {
+        User: "status IN ('active','disabled','pending')",
+        UserRole: "role IN ('member','vendor','admin')",
+        VendorApplication: "status IN ('pending','approved','rejected')",
+        Vendor: "status IN ('active','suspended')",
+    }
+    for model, expression in expected_checks.items():
+        assert expression in {constraint.sqltext.text for constraint in model.__table__.constraints if hasattr(constraint, "sqltext")}
+
+    assert User.__table__.c.status.server_default.arg.text == "'active'"
+    assert VendorApplication.__table__.c.status.server_default.arg.text == "'pending'"
+    assert Vendor.__table__.c.status.server_default.arg.text == "'active'"
+    assert UserRole.__table__.c.assigned_by.type == User.__table__.c.id.type
+
+
+def test_phone_has_only_the_schema_unique_constraint_without_duplicate_index():
+    assert User.__table__.c.phone.unique is True
+    assert not any("phone" in index.columns for index in User.__table__.indexes)
+

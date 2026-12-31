@@ -44,7 +44,7 @@ market-order-system/
 - 會員資料及多角色關聯（同一帳號可同時具有 member/vendor/admin）。
 - 攤販申請、管理員申請列表、核准及退回。
 - 管理員初始角色建立指令（密碼由環境變數提供）。
-- ORM 欄位已對齊目前的 PostgreSQL schema；API 匯入時不再自動執行 `create_all`，避免未經遷移就改動正式資料庫結構。
+- 帳號及攤販流程 ORM 欄位、約束與預設值已對齊 PostgreSQL schema；API 匯入時不執行 `create_all`，Compose 啟動時先套用 Alembic migration。
 - 基礎模型與手機號碼正規化測試。
 
 ## 開發環境啟動
@@ -67,7 +67,7 @@ docker compose --env-file .env -f deploy/docker-compose.yml run --rm \
 API 文件：`http://伺服器位址:8000/docs`
 健康檢查：`http://伺服器位址:8000/health`
 
-> `database/schema.sql` 由 PostgreSQL 官方映像檔在首次初始化空白資料 volume 時自動套用。既有 volume 不會因為更新 SQL 檔而自動變更；正式資料庫結構變更必須透過 migration，不能刪除 volume 來更新。
+> 初始 schema 由 Alembic 套用 `database/schema.sql` 建立。既有完整 schema 會在首次 migration 時標記為 baseline；部分建立的 schema 會讓 API 啟動失敗，避免自動覆蓋資料。後續正式資料庫結構變更必須透過 Alembic migration。
 
 ## 重要業務規則
 1. `orders` 是會員一次送出的主訂單；`vendor_orders` 是各攤販獨立子訂單。
@@ -90,3 +90,4 @@ API 文件：`http://伺服器位址:8000/docs`
 - pickup：`not_picked_up`, `picked_up`
 
 主訂單狀態由子訂單狀態彙總，不由前端直接指定。
+

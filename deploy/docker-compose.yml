@@ -9,7 +9,6 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - market_pgdata:/var/lib/postgresql/data
-      - ../database/schema.sql:/docker-entrypoint-initdb.d/001-schema.sql:ro
     ports:
       - "127.0.0.1:5432:5432"
     healthcheck:
@@ -20,7 +19,8 @@ services:
 
   api:
     build:
-      context: ../backend
+      context: ..
+      dockerfile: backend/Dockerfile
     container_name: market-order-api
     restart: unless-stopped
     environment:
@@ -35,3 +35,4 @@ services:
 
 volumes:
   market_pgdata:
+

@@ -1,1 +1,77 @@
 # market-order-system
+
+市場蔬果智慧預購暨分攤取貨系統（V1.0 開發起始專案）
+
+## 已確認決策
+- 消費者以手機號碼 + 密碼登入。
+- 攤販自行申請，管理員審核通過後啟用。
+- 攤販自行維護商品。
+- 庫存不做即時扣除；攤販接單時人工確認供貨。
+- 消費者可跨攤販購物，各攤販分別接單、備貨、收款及交貨。
+- 消費者取得一個總 QR Code；各攤販掃描後，只能確認自己的子訂單。
+
+## 技術基線
+- Frontend：React + TypeScript（建議 Vite）
+- Backend：Python + FastAPI
+- Database：PostgreSQL
+- Realtime：WebSocket
+- Deployment：Docker Compose + Nginx
+- API prefix：`/api/v1`
+
+## 專案目錄
+```text
+market-order-system/
+├── backend/
+│   ├── app/
+│   │   ├── api/v1/
+│   │   ├── core/
+│   │   ├── models/
+│   │   ├── schemas/
+│   │   ├── services/
+│   │   └── main.py
+│   └── tests/
+├── frontend/
+│   ├── kiosk/
+│   ├── vendor/
+│   └── admin/
+├── database/
+│   ├── schema.sql
+│   └── migrations/
+├── docs/
+│   ├── API_SPEC.md
+│   ├── DATA_MODEL.md
+│   └── PHASE_1_TASKS.md
+├── deploy/
+│   ├── nginx/
+│   └── docker-compose.yml
+├── .env.example
+└── README.md
+```
+
+## 本地啟動（資料庫先行）
+1. 複製 `.env.example` 為 `.env` 並調整密碼。
+2. 執行 `docker compose -f deploy/docker-compose.yml up -d db`。
+3. 將 `database/schema.sql` 套用至資料庫。
+4. 後端與前端尚未實作，依 `docs/PHASE_1_TASKS.md` 逐項開發。
+
+## 重要業務規則
+1. `orders` 是會員一次送出的主訂單；`vendor_orders` 是各攤販獨立子訂單。
+2. 送單時由伺服器讀取商品現價並建立價格快照，不能信任前端傳入單價。
+3. 一筆主訂單的拆單與明細寫入必須在同一個 DB transaction。
+4. 攤販只能讀寫自己的 `vendor_orders`、商品及其明細。
+5. 總 QR Code 是主訂單取貨憑證。掃描時後端依登入攤販身分定位其子訂單，不能讓 QR payload 指定任意 vendor/order。
+6. QR payload 不放姓名、手機或金額；使用高熵隨機 token，資料庫只存 token hash，並設有效期限/撤銷機制。
+7. 收款與交貨分開記錄。只有攤販確認已收款且已交貨，才可完成子訂單。
+8. 商品採人工確認供貨；下單不代表攤販已接受，也不保證有貨。
+9. 導覽機閒置登出及會員資料保護列為前台必要需求。
+10. 所有時間以資料庫 UTC 儲存，前端顯示 Asia/Taipei。
+
+## 狀態建議
+- vendor application：`pending`, `approved`, `rejected`
+- vendor：`active`, `suspended`
+- product：`active`, `inactive`
+- vendor order：`pending`, `accepted`, `preparing`, `ready`, `completed`, `rejected`, `cancelled`, `expired`
+- payment：`unpaid`, `paid`
+- pickup：`not_picked_up`, `picked_up`
+
+主訂單狀態由子訂單狀態彙總，不由前端直接指定。

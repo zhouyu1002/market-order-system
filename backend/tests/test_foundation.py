@@ -1,12 +1,17 @@
-from sqlalchemy.orm import configure_mappers\n\nfrom app.core.database import Base
-from app.models import Member, Stall, User, UserRole, Vendor, VendorApplication
+from sqlalchemy.orm import configure_mappers
+
+from app.core.database import Base
 from app.main import normalize_phone
+from app.models import Member, Stall, User, UserRole, Vendor, VendorApplication
 
 
-def test_orm_relationship_mappers_configure_without_ambiguity():\n    configure_mappers()\n\n\ndef test_user_role_uses_composite_primary_key():
+def test_orm_relationship_mappers_configure_without_ambiguity():
+    configure_mappers()
+
+
+def test_user_role_uses_composite_primary_key():
     primary_key_columns = {
-        column.name
-        for column in UserRole.__table__.primary_key.columns
+        column.name for column in UserRole.__table__.primary_key.columns
     }
     assert primary_key_columns == {"user_id", "role"}
     assert "id" not in UserRole.__table__.columns
@@ -36,5 +41,5 @@ def test_phone_normalization_removes_common_separators():
     assert normalize_phone(" 0912-345-678 ") == "0912345678"
 
 
-def test_importing_models_does_not_create_database_tables():
+def test_models_are_registered_without_creating_tables_at_import():
     assert Base.metadata.tables

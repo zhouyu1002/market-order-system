@@ -1,9 +1,9 @@
-from app.core.database import Base
+from sqlalchemy.orm import configure_mappers\n\nfrom app.core.database import Base
 from app.models import Member, Stall, User, UserRole, Vendor, VendorApplication
 from app.main import normalize_phone
 
 
-def test_user_role_uses_composite_primary_key():
+def test_orm_relationship_mappers_configure_without_ambiguity():\n    configure_mappers()\n\n\ndef test_user_role_uses_composite_primary_key():
     primary_key_columns = {
         column.name
         for column in UserRole.__table__.primary_key.columns

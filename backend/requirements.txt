@@ -1,9 +1,11 @@
 fastapi
 uvicorn[standard]
-sqlalchemy
+sqlalchemy>=2.0
 psycopg[binary]
 alembic
 pydantic-settings
 argon2-cffi
+passlib[argon2]
+python-jose[cryptography]
 pytest
 httpx
